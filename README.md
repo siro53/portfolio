@@ -43,6 +43,14 @@ pnpm install
 
 ## 記事の書き方
 
+```sh
+pnpm new:post my-first-post "記事タイトル"
+```
+
+[`_template.mdx`](src/content/posts/_template.mdx) を元に `src/content/posts/my-first-post.mdx` を作成します。`my-first-post` の部分には、URL に使う半角英小文字・数字・ハイフンで名前を指定します。タイトルは省略でき、`pubDatetime` には日本時間で作成日時が入ります。同名のファイルがある場合は上書きしません。
+
+生成された記事は `draft: true` の下書きです。概要、タグ、本文を編集し、公開するときに `pubDatetime` を確認して `draft: false` に変更してください。
+
 `src/content/posts/` に MDX（`.mdx`）ファイルを置くと、ファイル名が URL（`/posts/<ファイル名>/`）になります。サブディレクトリに置くとそのディレクトリ名も URL に含まれます。先頭が `_` のファイルやディレクトリは無視されます。
 
 先頭の frontmatter には次の項目を指定します（スキーマは `src/content.config.ts` で定義）。
