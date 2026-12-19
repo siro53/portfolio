@@ -17,6 +17,12 @@
     ],
     "description": "Adds the frontmatter block for the AstroPaper Blog post",
   },
+  "Alert": {
+    "scope": "markdown,mdx",
+    "prefix": "alert",
+    "body": ["> [!${1|NOTE,TIP,IMPORTANT,WARNING,CAUTION|}]", "> $0"],
+    "description": "GitHub 形式のアラートを挿入します。",
+  },
   "Blog Template": {
     "scope": "markdown",
     "prefix": "template",
