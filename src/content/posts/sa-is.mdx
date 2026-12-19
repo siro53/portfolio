@@ -1,0 +1,55 @@
+---
+title: "SA-IS"
+description: "SA-ISのアルゴリズムの解説"
+pubDatetime: 2026-12-13T23:46:12+09:00
+tags: []
+draft: true
+---
+
+記事の背景や、この記事で扱う内容を書きます。
+
+## 目次
+
+## Suffix Array とは
+
+文字列に対して suffix を辞書順ソートしたもの。
+
+例として `abracadabra$` という文字列を考える。この文字列の suffix と、suffix の開始位置を並べると以下のようになる。
+
+| 開始位置 | suffix |
+| --- | --- |
+| 0 | `abracadabra$` |
+| 1 | `bracadabra$` |
+| 2 | `racadabra$` |
+| 3 | `acadabra$` |
+| 4 | `cadabra$` |
+| 5 | `adabra$` |
+| 6 | `dabra$` |
+| 7 | `abra$` |
+| 8 | `bra$` |
+| 9 | `ra$` |
+| 10 | `a$` |
+| 11 | `$` |
+
+これを辞書順に並び替えて、開始位置を記録した配列を Suffix Array と呼ぶ。
+
+| 開始位置 | suffix |
+| --- | --- |
+| 11 | `$` |
+| 10 | `a$` |
+| 7 | `abra$` |
+| 0 | `abracadabra$` |
+| 3 | `acadabra$` |
+| 5 | `adabra$`     w|
+| 8 | `bra$` |
+| 1 | `bracadabra$` |
+| 4 | `cadabra$` |
+| 6 | `dabra$` |
+| 2 | `racadabra$` |
+| 9 | `ra$` |
+
+定義に従ってソートすると、文字列の長さを $N$ としたときに時間計算量は $O(N^2 \log{N})$ かかる。（ソートにおける比較回数が $O(N \log{N})$、suffix 同士の比較に $O(N)$ かかるため）
+
+SA-IS とは、Suffix Array の構築をより効率的に行うアルゴリズムである。
+
+## 先頭の文字で
