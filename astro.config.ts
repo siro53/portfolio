@@ -20,6 +20,7 @@ import {
 } from "@shikijs/transformers";
 import { transformerFileName } from "./src/utils/transformers/fileName";
 import { rehypeTableWrapper } from "./src/utils/rehypeTableWrapper";
+import { rehypeMermaid } from "./src/utils/rehypeMermaid";
 import config from "./astro-paper.config";
 
 // 本番の base パス。GitHub Pages のリポジトリ名に合わせる（リポジトリ名を変えたら
@@ -57,8 +58,14 @@ export default defineConfig({
         [remarkToc, { heading: "目次" }],
         [remarkCollapse, { test: "目次", summary: "目次を開く" }],
       ],
-      rehypePlugins: [rehypeCallouts, rehypeKatex, rehypeTableWrapper],
+      rehypePlugins: [
+        rehypeCallouts,
+        rehypeKatex,
+        rehypeTableWrapper,
+        rehypeMermaid,
+      ],
     }),
+    syntaxHighlight: { type: "shiki", excludeLangs: ["math", "mermaid"] },
     shikiConfig: {
       themes: { light: "min-light", dark: "night-owl" },
       defaultColor: false,
