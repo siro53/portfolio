@@ -86,6 +86,22 @@
       }
     }
 
+    .mermaid-diagram {
+      @apply my-7 overflow-x-auto;
+
+      img {
+        @apply my-0 max-w-none border-0;
+      }
+
+      .mermaid-dark {
+        @apply hidden dark:block;
+      }
+
+      .mermaid-default {
+        @apply dark:hidden;
+      }
+    }
+
     .table-wrapper {
       @apply outline-accent my-7 overflow-x-auto focus-visible:outline-2 focus-visible:-outline-offset-2 focus-visible:outline-dashed;
 
