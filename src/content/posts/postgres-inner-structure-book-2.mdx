@@ -1,0 +1,327 @@
+---
+title: "［改訂3版］内部構造から学ぶPostgreSQL―設計・運用計画の鉄則 第2章"
+description: "記事の概要を書きます。"
+pubDatetime: 2026-12-19T16:04:28+09:00
+tags: []
+draft: true
+---
+
+## 目次
+
+## 第2章 アーキテクチャの基本
+
+### 2.1 プロセス構成
+
+- RDBMS はクエリの処理以外にも色々な制御を行っている
+  - バッファの管理
+  - ストレージへの書き込み制御
+  - 統計情報の収集
+  - etc...
+- PostgreSQL はマルチプロセス構成のシステムである。以下はプロセス構成の図
+- 起動しているプロセスは `ps` コマンドで確認出来る
+
+```mermaid
+flowchart LR
+    accTitle: PostgreSQL のプロセス構成
+    master("postgres(マスタサーバプロセス)") --> |起動時fork| wal-writer("postgres(WALライタ)")
+    master --> |起動時fork| writer("postgres(ライタ)")
+    master --> |起動時fork| check-pointer("postgres(チェックポインタ)")
+    master --> |起動時fork| analysis-collector("postgres(統計情報コレクタ)")
+    master --> |起動時fork| auto-vaccum-launcher("postgres(自動バキュームランチャ)")
+    auto-vaccum-launcher --> |自動バキュームをトリガにfork| auto-vaccum-worker("postgres(自動バキュームワーカ)")
+    master --> |接続要求ごとにfork| backend-process("postgres(バックエンドプロセス)")
+    wal-writer ~~~ wal-buffer[WALバッファ]
+    wal-buffer -.-> wal-writer
+    wal-writer -.-> wal-file[WALファイル]
+    writer ~~~ shared-buffer[共有バッファ]
+    shared-buffer -.-> writer
+    writer -.-> data-file[データファイル]
+    check-pointer -.-> data-file
+    shared-buffer -.-> check-pointer
+    auto-vaccum-worker -.-> shared-buffer
+    auto-vaccum-worker -.-> data-file
+    analysis-collector -.-> analysis["統計情報"]
+    analysis -.-> auto-vaccum-worker
+
+    %% ワーカをランチャーの右下に配置するための不可視リンク
+    backend-process ~~~ auto-vaccum-worker
+
+    subgraph background-processes["バックグラウンドプロセス"]
+        wal-writer
+        writer
+        check-pointer
+        analysis-collector
+        auto-vaccum-launcher
+        auto-vaccum-worker
+    end
+```
+
+#### 2.1.1 マスタサーバプロセス
+
+- PostgreSQL を制御する親プロセス
+- 後述の様々なプロセス（バックグラウンドプロセス）を fork して起動する役割
+- 歴史的に `postmaster` と呼ばれているらしい
+
+#### 2.1.2 ライタプロセス
+
+- 共有バッファ内の更新されたページを対応するデータファイルに書き出すプロセス
+
+#### 2.1.3 WAL ライタプロセス
+
+- WAL (Write Ahead Logging) をディスクに書き出すプロセス
+- WALバッファに書き込まれた WAL を設定に従って WAL に書き出す
+
+> [!NOTE] WAL (Write Ahead Logging) とは
+> > データを変更する前に必ずログ（変更履歴）を先に書き込む
+> 
+> というデータベースの基本的なルールのこと。
+> 
+> トランザクションのログを残すための一般的な手法である。
+>
+> 詳しくは https://www.postgresql.jp/docs/8.0/wal.html
+
+#### 2.1.4 チェックポインタプロセス
+
+- チェックポイントを設定に従って自動的に実行するプロセス
+  - 「第10章 サーバ設定」も参照
+
+> [!NOTE] チェックポイント とは
+> - 通常、データベースはディスクへの書き出し・読み込みを減らすために、トランザクションにおけるデータの更新をいきなりディスクに書き込むのではなくメモリ（共有バッファ）に書き込む
+>   - この共有バッファに書き込まれたデータをダーティページという
+> - このダーティページをディスクにまとめて書き込むこと・及びそのタイミングを **チェックポイント** という
+
+#### 2.1.5 自動バキュームランチャ・自動バキュームワーカ
+
+- 自動バキュームを制御・実行するプロセス
+- ランチャは設定に従ってワーカを起動する
+- ワーカはテーブルに対して自動的にバキュームとアナライズを実行する
+  - 実行前に対象のテーブルに大量の更新があったかどうかを統計情報を見て検査する
+  - 「第15章 テーブルメンテナンス」も参照
+
+#### 2.1.6 統計情報コレクタプロセス
+
+- データベースの活動状況に関する稼働統計情報を一定間隔で収集するプロセス
+- 収集された稼働統計情報は PostgreSQL の監視などで用いられる
+  - 「第14章 死活監視と正常動作の監視」も参照
+
+#### 2.1.7 バックエンドプロセス
+
+- クライアントから接続要求を受けた時に生成されるプロセス
+- クエリの実行はこのバックエンドプロセス内で行われる
+- クエリ・結果の送信などは、クライアントと、このバックエンドプロセスの間で行われる
+
+#### 2.1.8 パラレルワーカプロセス
+
+- パラレルクエリが実行される際にバックエンドプロセスから起動されるプロセス
+
+### 2.2 メモリ管理
+
+- PostgreSQL で使われるメモリは次の 2 つに区別される：
+  - 共有メモリ域
+    - PostgreSQLサーバプロセス全体で共有される
+  - プロセスメモリ域
+    - バックエンドプロセスで確保される
+
+```mermaid
+flowchart TB
+    accTitle: メモリ構成
+    
+    subgraph backend-process["バックエンドプロセス"]
+        direction LR
+        temp_buffers
+        work_mem
+        maintenance_work_mem
+    end
+
+    subgraph backend-process-2["バックエンドプロセス"]
+        direction LR
+        temp_buffers_2["temp_buffers"]
+        work_mem_2["work_mem"]
+        maintenance_work_mem_2["maintenance_work_mem"]
+    end
+
+    subgraph process-memory["プロセスメモリ"]
+        backend-process
+        backend-process-2
+    end
+
+    subgraph shared-memory["共有メモリ"]
+        direction LR
+        shared_buffers
+        wal_buffers
+        fsm["Free Space Map"]
+        vm["Visibility Map"]
+    end
+
+    shared_buffers ~~~ wal_buffers ~~~ fsm ~~~ vm
+    backend-process & backend-process-2 ~~~ shared-memory
+
+    writer("ライタ / WALライタ / チェックポインタ プロセス") ~~~ vaccum-worker("バキュームワーカプロセス")
+
+    shared-memory ~~~ writer & vaccum-worker
+
+    subgraph wal-and-data-file[" "]
+        direction LR
+        data-file["データファイル"] ~~~ wal-file["WALファイル"]
+    end
+
+    writer & vaccum-worker ~~~ wal-and-data-file
+    class wal-and-data-file cylinder
+
+    backend-process <--> shared_buffers
+    backend-process-2 <--> shared_buffers
+    backend-process --> wal_buffers
+    backend-process-2 --> wal_buffers
+    backend-process <--> fsm
+    backend-process-2 <--> fsm
+    backend-process <--> vm
+    backend-process-2 <--> vm
+    shared_buffers --> writer
+    wal_buffers <--> writer
+    fsm --> vaccum-worker
+    vm <--> vaccum-worker
+    writer --> data-file
+    writer --> wal-file
+    vaccum-worker <--> data-file
+```
+
+#### 2.2.1 共有メモリ域
+
+- バックグラウンドプロセス・バックエンドプロセスすべてから参照・更新される共有領域
+- サーバの起動時に OS のシステムコールによって予約される
+- PostgreSQL では次のような領域に分けて利用している：
+
+##### 共有バッファ（shared_buffers）
+
+- テーブルやインデックスのデータをキャッシュする領域
+
+##### WALバッファ（wal_buffers）
+
+- ディスクに書き込まれていないトランザクションログ（WAL）をキャッシュする領域
+
+##### 空き領域マップ（Free Space Map）
+
+- テーブル上の利用可能な領域を指し示す情報を扱う領域
+  - PostgreSQL ではメンテナンス処理（バキューム処理）時にトランザクションから全く参照されていない行を探して、空き領域として再利用できるようにする
+  - INSERT, UPDATE 時に空き領域マップを探索して、再利用可能な領域に新しい行を挿入する
+
+##### 可視性マップ（Visibility Map）
+
+- テーブルのデータが可視であるか否かを管理する情報を扱う領域
+- そのページ内の全ての行が全てのトランザクションから安全に見える状態かどうかを記録しておく
+
+#### 2.2.2 プロセスメモリ
+
+- バックエンドプロセスごとに確保される作業用メモリ領域
+
+##### 作業メモリ (work_mem)
+
+- クエリ実行時に行われる、並び替えとハッシュテーブル操作のために使われる領域
+  - work_mem を適切に設定すれば効率的な実行計画が選ばれるようになる可能性がある
+  - 一方で、バックエンドプロセスごとに確保されるので、大きな値を設定しすぎるとメモリ不足でエラーになる可能性がある
+
+##### メンテナンス用作業メモリ (maintenance_work_mem)
+
+- バキューム・インデックス作成・外部キー追加などのデータベースメンテナンスの操作で使用する領域
+- 通常の運用ではこうした操作が同時に多数発生することはない
+- メンテナンス時間の短縮を目指すなら work_mem より大きめの値を設定しておくが吉
+
+##### 一時バッファ（temp_buffers）
+
+- 一時テーブルにアクセスするときに用いられるメモリ領域
+
+### 2.3 ファイル
+
+- PostgreSQL で使われるファイルの多くは **データベースクラスタ** と呼ばれるディレクトリ以下に作成される
+- データベースクラスタは `initdb` コマンド または `pg_ctl` コマンドを用いることで、実行した OS ユーザのみアクセス可能な権限（700）で作成される
+- PostgreSQL は起動時にデータベースクラスタのアクセス権限をチェックして、700 以外の場合はエラーを返す
+- データベースクラスタには様々なディレクトリ・ファイルがある
+
+#### 2.3.1 主なディレクトリ
+
+##### `base` ディレクトリ
+
+- データベースごとに識別子（oid：Object ID）を示す数字のディレクトリ（データベースディレクトリ）が作成される
+- データベースディレクトリは
+  - テーブルファイル
+  - インデックスファイル
+  - TOAST ファイル
+  - Free Space Map ファイル
+  - Visibility Map ファイル
+  - etc...
+- などのファイルを格納する
+
+##### `global` ディレクトリ
+
+- データベースクラスタで共有するテーブルを保有するディレクトリ
+- `pg_database` など複数のデータベースにまたがるシステムカタログなどが格納される
+
+##### `pg_wal` ディレクトリ
+
+- WALファイルを格納するディレクトリ
+
+##### `pg_xact` ディレクトリ
+
+- トランザクションのコミット状態を管理するファイルが格納されるディレクトリ
+
+##### `pg_tblspc` ディレクトリ
+
+- PostgreSQL では、テーブルやインデックスなどのデータベースオブジェクトを base ディレクトリ以外の任意のディレクトリ（テーブル空間）に格納出来る
+- テーブル空間として作成されたディレクトリへのシンボリックリンクを `pg_tblspc` ディレクトリに格納する
+
+#### 2.3.2 主なファイル
+
+##### `PG_VERSION` ファイル
+
+- PostgreSQL のメジャーバージョン番号が書き込まれたファイル
+  - PostgreSQL では、異なるメジャーバージョン間ではデータベースクラスタの互換性がない
+  - なので起動した PostgreSQL のバージョンと `PG_VERSION` ファイルのメジャーバージョンを比較して、異なる場合は起動出来ないようにしている
+
+##### テーブルファイル
+
+- テーブルデータの実体が格納されたファイル
+- データベースディレクトリ配下に格納される
+- テーブルファイルは複数の 8192 バイトの **ページ** によって管理される
+
+##### インデックスファイル
+
+- インデックス情報が格納されたファイル
+- これもデータベースディレクトリ配下に格納され、8192 バイトのページによって管理される
+
+##### TOAST ファイル
+
+- テーブル内に長大な行を格納する場合に生成される特殊なファイル
+  - 通常は 2KB を超えるサイズの行を格納する場合
+- データベースディレクトリ以下に格納
+- テーブルの格納領域には TOAST 用の oid が振られる
+
+##### Free Space Map ファイル
+
+- 空き領域を追跡するための情報が格納されたファイル
+- データベースディレクトリ以下に格納
+- `{テーブルおよびインデックスを示す数字}_fsm` という名前のファイル
+
+##### Visibility Map ファイル
+
+- テーブルの可視性を管理するファイル
+- `{テーブルを示す数字}_vm` という名前のファイル
+
+##### WAL ファイル
+
+- PostgreSQL に対して行われた更新操作を記録するファイル
+- `pg_wal` ディレクトリ以下に格納
+- 固定長のファイル
+  - `initdb` ユーティリティもしくは `pg_ctl` ユーティリティの init サブコマンド実行時にファイルサイズを指定する
+  - デフォルトは 16 MB
+- WALファイル群は、目安として `max_wal_size` に設定したサイズ程度が生成される
+
+##### `postgresql.conf`, `pg_hba.conf`
+
+- PostgreSQL の動作を設定するファイル
+- 詳細は「第3章 各種設定ファイルと基本設定」
+
+##### `postmaster.pid`
+
+- PostgreSQL 稼働中に作成されるロックファイル
+- データベースクラスタ以下に格納
+- このファイルが存在しているときに同じデータベースクラスタを指定して起動しようとするとエラーになる
